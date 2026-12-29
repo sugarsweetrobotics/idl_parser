@@ -186,6 +186,7 @@ class IDLUnion(node.IDLNode, definitions.IDLDefinitionScope):
         self._init_definitions()
         self._descriminator_kind = None
         self._discriminator_type = None
+        self._discriminator_annotations = []
         self._members = []
         self._forward = False
         self.sep = '::'
@@ -311,14 +312,29 @@ class IDLUnion(node.IDLNode, definitions.IDLDefinitionScope):
             if self._verbose: sys.stdout.write('# Error. No "(".\n')
             raise exception.InvalidIDLSyntaxError()
         words = []
+        depth = 0  # parentheses inside discriminator annotations (issue #161)
         while True:
             ln, fn, token = token_buf.pop()
-            if token == ')' and words:
+            if token == ')' and depth == 0 and words:
                 break
-            if token is None or token in ('(', ')', '{', '}', ';'):
+            bad = token is None or token in ('{', '}', ';')
+            if token == '(':
+                # Only an annotation argument may open a parenthesis here
+                bad = bad or not (words and words[-1].startswith('@'))
+                depth += 1
+            elif token == ')':
+                bad = bad or depth <= 0
+                depth -= 1
+            if bad:
                 if self._verbose: sys.stdout.write('# Error. No ")".\n')
                 raise exception.InvalidIDLSyntaxError(ln, fn, 'No ")" after the discriminator type of union "%s"' % self.name)
             words.append(token)
+        # Annotations on the discriminator, e.g. "switch (@key long)" (issue #161)
+        annotations, words = node.parse_annotations(words)
+        if not words:
+            raise exception.InvalidIDLSyntaxError(
+                ln, fn, 'No discriminator type after the annotation in union "%s"' % self.name)
+        self._discriminator_annotations = annotations
         self._descriminator_kind = ' '.join(words)
         self._discriminator_type = self._resolve_discriminator(ln, fn)
 
@@ -343,6 +359,13 @@ class IDLUnion(node.IDLNode, definitions.IDLDefinitionScope):
         raise exception.InvalidIDLSyntaxError(
             ln, fn, 'The discriminator of union "%s" must be an integer, char, wchar, boolean or enum type, not "%s"'
             % (self.name, name))
+
+    @property
+    def discriminator_annotations(self):
+        """Annotations written on the discriminator (issue #161), e.g.
+        ``@key`` in ``union U switch (@key long)``. A list of
+        :class:`~idl_parser.node.IDLAnnotation`, empty if there are none."""
+        return list(self._discriminator_annotations)
 
     @property
     def discriminator_type(self):
